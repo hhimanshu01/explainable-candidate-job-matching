@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "explainable-candidate-job-matching"
+version = "0.1.0"
+description = "Explainable, fair candidate-job matching with hybrid search (BM25 + embeddings), per-score explanations, and a selection-rate fairness audit."
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26", "scikit-learn>=1.4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+transformers = ["sentence-transformers>=2.7"]
+
+[project.scripts]
+talent-matcher = "talent_matcher.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+talent_matcher = ["static/*.html"]

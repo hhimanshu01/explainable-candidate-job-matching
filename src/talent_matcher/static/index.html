@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Explainable Candidate-Job Matching</title>
+<style>
+  :root { --ink:#1d2733; --muted:#5d6b7a; --line:#d9e1ea; --brand:#1f3a5f; --ok:#1e7a4c; --bad:#b03a2e; --bg:#f5f7fa; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color:var(--ink); background:var(--bg); }
+  header { background:var(--brand); color:#fff; padding:18px 28px; }
+  header h1 { margin:0; font-size:20px; font-weight:600; }
+  header p { margin:4px 0 0; opacity:.85; font-size:13px; }
+  main { display:grid; grid-template-columns: minmax(300px, 380px) 1fr; gap:20px; padding:20px 28px; align-items:start; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; } }
+  .panel { background:#fff; border:1px solid var(--line); border-radius:10px; padding:16px; }
+  h2 { font-size:15px; margin:0 0 10px; color:var(--brand); }
+  textarea { width:100%; min-height:260px; font:13px/1.45 ui-monospace, Menlo, Consolas, monospace; padding:10px; border:1px solid var(--line); border-radius:8px; resize:vertical; }
+  label { font-size:13px; color:var(--muted); display:flex; align-items:center; gap:8px; margin:10px 0; }
+  input[type=number] { width:70px; padding:4px 6px; border:1px solid var(--line); border-radius:6px; }
+  button { background:var(--brand); color:#fff; border:0; border-radius:8px; padding:10px 16px; font-size:14px; cursor:pointer; width:100%; }
+  button:disabled { opacity:.6; cursor:wait; }
+  .hint { font-size:12px; color:var(--muted); margin-top:8px; }
+  .status { font-size:13px; color:var(--muted); margin:0 0 12px; min-height:18px; }
+  .error { color:var(--bad); }
+  .card { border:1px solid var(--line); border-radius:10px; padding:14px 16px; margin-bottom:14px; background:#fff; }
+  .card-head { display:flex; justify-content:space-between; align-items:baseline; gap:12px; flex-wrap:wrap; }
+  .name { font-weight:600; font-size:16px; }
+  .score { font-size:22px; font-weight:700; color:var(--brand); }
+  .id { color:var(--muted); font-size:12px; }
+  .bars { margin:10px 0 6px; }
+  .bar-row { display:grid; grid-template-columns: 150px 1fr 56px; gap:8px; align-items:center; font-size:12.5px; margin:4px 0; }
+  .track { height:8px; background:#eef2f6; border-radius:4px; overflow:hidden; }
+  .fill { height:100%; background:var(--brand); border-radius:4px; }
+  .chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 0; }
+  .chip { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); }
+  .chip.ok { background:#e8f5ee; border-color:#bfe3cd; color:var(--ok); }
+  .chip.miss { background:#fbeeec; border-color:#f0c6c0; color:var(--bad); }
+  .chip.pref { background:#eef3f9; color:var(--brand); }
+  ul.evidence { margin:8px 0 0; padding-left:18px; font-size:13px; color:#33404f; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--muted); font-weight:600; }
+  .pass { color:var(--ok); font-weight:600; } .review { color:var(--bad); font-weight:600; }
+  details { margin-top:14px; }
+  summary { cursor:pointer; color:var(--brand); font-weight:600; font-size:14px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Explainable Candidate-Job Matching</h1>
+  <p>Hybrid search (BM25 + embeddings) with a per-score explanation and a selection-rate fairness check. Synthetic data only.</p>
+</header>
+<main>
+  <section class="panel">
+    <h2>Job posting</h2>
+    <textarea id="job">Senior Search Engineer
+We are building semantic search for a job marketplace. You will own ranking quality end to end.
+Required: Python, embeddings, vector search, ranking
+Preferred: retrieval, FAISS, Docker, PostgreSQL
+Minimum years: 2</textarea>
+    <label>Show top <input type="number" id="topk" min="1" max="50" value="10"> candidates</label>
+    <button id="run">Find matches</button>
+    <p class="hint">Lines starting with <code>Required:</code>, <code>Preferred:</code> and <code>Minimum years:</code> are read. Without them, every skill in the text counts as required.</p>
+  </section>
+
+  <section>
+    <p class="status" id="status"></p>
+    <div id="results"></div>
+    <details>
+      <summary>Fairness and evaluation</summary>
+      <div class="panel" id="evaluation" style="margin-top:10px">
+        <p class="status">Loads on first open (takes a few seconds).</p>
+      </div>
+    </details>
+  </section>
+</main>
+
+<script>
+const LABELS = {
+  required_coverage: "Required skills",
+  preferred_coverage: "Preferred skills",
+  experience_fit: "Experience",
+  keyword_match: "Keyword match",
+  semantic_match: "Semantic match",
+};
+const WEIGHTS = { required_coverage: 0.35, preferred_coverage: 0.15, experience_fit: 0.15, keyword_match: 0.15, semantic_match: 0.20 };
+
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+
+function card(m, job) {
+  const bars = Object.keys(LABELS).map(k => {
+    const pct = Math.round(m.features[k] * 100);
+    return `<div class="bar-row">
+      <span>${esc(LABELS[k])} (w ${WEIGHTS[k]})</span>
+      <div class="track"><div class="fill" style="width:${pct}%"></div></div>
+      <span>+${m.contributions[k].toFixed(3)}</span>
+    </div>`;
+  }).join("");
+  const req = m.matched_required.map(s => `<span class="chip ok">${esc(s)}</span>`).join("");
+  const miss = m.missing_required.map(s => `<span class="chip miss">missing: ${esc(s)}</span>`).join("");
+  const pref = m.matched_preferred.map(s => `<span class="chip pref">${esc(s)}</span>`).join("");
+  const ev = m.evidence.map(e => `<li>${esc(e)}</li>`).join("");
+  return `<article class="card">
+    <div class="card-head">
+      <div><span class="name">#${m.rank} ${esc(m.name)}</span> <span class="id">${esc(m.candidate_id)}</span></div>
+      <div class="score">${m.score.toFixed(3)}</div>
+    </div>
+    <div class="bars">${bars}</div>
+    <div class="chips">${req}${miss}${pref}</div>
+    ${ev ? `<ul class="evidence">${ev}</ul>` : ""}
+  </article>`;
+}
+
+async function runMatch() {
+  const btn = document.getElementById("run");
+  const status = document.getElementById("status");
+  const results = document.getElementById("results");
+  btn.disabled = true; status.className = "status"; status.textContent = "Matching...";
+  try {
+    const res = await fetch("/api/match", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ job: document.getElementById("job").value, top_k: Number(document.getElementById("topk").value) || 10 }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "request failed");
+    const j = data.job;
+    status.textContent = `${data.matches.length} candidates for "${j.title}" | required: ${j.required.join(", ") || "none"} | min years: ${j.min_years}`;
+    results.innerHTML = data.matches.length
+      ? data.matches.map(m => card(m, j)).join("")
+      : '<div class="panel">No candidates matched. Try broader skills.</div>';
+  } catch (err) {
+    status.className = "status error";
+    status.textContent = "Error: " + err.message;
+    results.innerHTML = "";
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function loadEvaluation() {
+  const box = document.getElementById("evaluation");
+  try {
+    const res = await fetch("/api/evaluation");
+    const d = await res.json();
+    const rows = Object.entries(d.metrics).map(([name, m]) =>
+      `<tr><td>${esc(name)}</td><td>${m["NDCG@10"].toFixed(3)}</td><td>${m["Precision@10"].toFixed(3)}</td></tr>`).join("");
+    const groups = Object.entries(d.fairness.selection_rates).map(([g, r]) =>
+      `<tr><td>${esc(g)}</td><td>${r.toFixed(3)}</td></tr>`).join("");
+    const f = d.fairness;
+    box.innerHTML = `
+      <h2>Offline evaluation (${d.candidates} synthetic candidates, ${d.jobs} jobs)</h2>
+      <table><tr><th>Method</th><th>NDCG@10</th><th>Precision@10</th></tr>${rows}</table>
+      <p class="hint">Synthetic labels share the skill model with the ranker, so these numbers are an upper bound.</p>
+      <h2 style="margin-top:14px">Selection rate by group (top ${f.k})</h2>
+      <table><tr><th>Group</th><th>Rate</th></tr>${groups}</table>
+      <p>Disparate impact ratio: <strong>${f.disparate_impact_ratio.toFixed(3)}</strong>
+         (four-fifths rule: <span class="${f.passes_four_fifths ? "pass" : "review"}">${f.passes_four_fifths ? "PASS" : "REVIEW"}</span>)</p>`;
+  } catch (err) {
+    box.innerHTML = `<p class="error">Could not load evaluation: ${esc(err.message)}</p>`;
+  }
+}
+
+document.getElementById("run").addEventListener("click", runMatch);
+document.querySelector("details").addEventListener("toggle", e => {
+  if (e.target.open && !document.getElementById("evaluation").dataset.loaded) {
+    document.getElementById("evaluation").dataset.loaded = "1";
+    loadEvaluation();
+  }
+});
+runMatch();
+</script>
+</body>
+</html>

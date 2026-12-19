@@ -1,0 +1,2 @@
+[console_scripts]
+talent-matcher = talent_matcher.cli:main

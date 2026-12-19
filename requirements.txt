@@ -1,0 +1,5 @@
+numpy>=1.26
+scikit-learn>=1.4
+pytest>=8
+# Optional, for pretrained transformer embeddings (needs model downloads):
+# sentence-transformers>=2.7

@@ -1,0 +1,5 @@
+Senior Search Engineer
+We are building semantic search for a job marketplace. You will own ranking quality end to end.
+Required: Python, embeddings, vector search, ranking
+Preferred: retrieval, FAISS, Docker, PostgreSQL
+Minimum years: 2
